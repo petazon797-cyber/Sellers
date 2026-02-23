@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MLBB Tracker - Final Fix</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
+    <style>
+        :root { --bg: #0b0e14; --card: #161b22; --blue: #00d2ff; --green: #39ff14; --text: #ffffff; }
+        body { font-family: sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 10px; text-align: center; }
+        .container { max-width: 500px; margin: auto; display: none; padding-top: 20px; }
+        #login-screen { height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+        .btn { background: var(--blue); color: #000; border: none; padding: 12px; border-radius: 5px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 10px; }
+        input, select { width: 100%; padding: 10px; margin: 10px 0; border-radius: 5px; border: 1px solid #444; box-sizing: border-box; background: white; color: black; }
+        .dashboard { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 20px 0; }
+        .card { background: var(--card); padding: 15px; border-radius: 10px; border: 1px solid #333; }
+        .list-item { background: #111; padding: 10px; border-radius: 5px; margin-bottom: 5px; text-align: left; font-size: 13px; border-left: 3px solid var(--blue); }
+    </style>
+</head>
+<body>
+
+<div id="login-screen">
+    <h2 style="color: var(--blue);">💎 Dia Seller Tracker 💎</h2>
+    <p>Loading...</p>
+    <button class="btn" style="background:#db4437; color:white;" onclick="login()">Login with Google</button>
+</div>
+
+<div class="container" id="main-container">
+    <div style="display:flex; justify-content: space-between; font-size: 12px; color: #888;">
+        <span id="userEmail"></span>
+        <span onclick="logout()" style="color:red; cursor:pointer;">Logout</span>
+    </div>
+    
+    <h3 style="color: var(--blue);">စိန်စာရင်း သွင်းရန်</h3>
+    <input type="number" id="scRate" placeholder="Sc Rate (ဥပမာ 75.8)" oninput="updateBuyPrice()">
+    <input type="date" id="saleDate">
+    <select id="packageSelect" onchange="updateBuyPrice()"></select>
+    <input type="number" id="sellPrice" placeholder="ရောင်းဈေး (ကျပ်)">
+    <input type="hidden" id="buyPrice">
+    <button class="btn" onclick="addRecord()">Cloud သို့ သိမ်းမည်</button>
+
+    <div class="dashboard">
+        <div class="card"><h4>ရွေးချယ်ထားသောရက်အမြတ်</h4><p id="totalProfit" style="color:var(--green)">0</p></div>
+        <div class="card"><h4>ရာသက်ပန်စုစုပေါင်း</h4><p id="overallProfit" style="color:var(--green)">0</p></div>
+    </div>
+    
+    <input type="text" id="searchBar" placeholder="🔍 ရက်စွဲ (YYYY-MM-DD) ဖြင့် ရှာရန်..." onkeyup="searchRecords()" style="margin-bottom: 10px; padding: 10px; width: 100%; box-sizing: border-box; border-radius: 5px; border: 1px solid var(--blue);">
+    <div id="tableContent"></div>
+</div>
+
+<script>
+    const firebaseConfig = {
+        apiKey: "AIzaSyAe7CMFx0eLZmJ6PGNsvLyAjtude_s",
+        authDomain: "diamond-sales-fcb29.firebaseapp.com",
+        projectId: "diamond-sales-fcb29",
+        storageBucket: "diamond-sales-fcb29.firebasestorage.app",
+        messagingSenderId: "928447803826",
+        appId: "1:928447803826:web:c09e7fc3b50d544b2ab4ab"
+    };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.firestore();
+    const auth = firebase.auth();
+
+    const packages = [
+        { name: "86 Dia", sc: 61.5 }, { name: "172 Dia", sc: 122 }, { name: "257 Dia", sc: 177.5 },
+        { name: "343 Dia", sc: 239 }, { name: "429 Dia", sc: 299.5 }, { name: "514 Dia", sc: 355 },
+        { name: "Weekly Pass", sc: 76 }
+    ];
+
+    const sel = document.getElementById('packageSelect');
+    packages.forEach(p => { sel.innerHTML += `<option value="${p.name}">${p.name}</option>`; });
+
+    function login() { 
+        const provider = new firebase.auth.GoogleAuthProvider();
+        auth.signInWithRedirect(provider); 
+    }
+    
+    function logout() { auth.signOut().then(() => location.reload()); }
+
+    // Login ဝင်ပြီး ပြန်လာတဲ့အခါ Result ကို ဖမ်းယူခြင်း
+    auth.getRedirectResult().catch(e => console.error(e.message));
+
+    auth.onAuthStateChanged(user => {
+        if (user) {
+            document.getElementById('login-screen').style.display = 'none';
+            document.getElementById('main-container').style.display = 'block';
+            document.getElementById('userEmail').innerText = user.email;
+            loadData(user.uid);
+        } else {
+            document.getElementById('login-screen').style.display = 'flex';
+            document.getElementById('main-container').style.display = 'none';
+        }
+    });
+
+    function updateBuyPrice() {
+        const rate = parseFloat(document.getElementById('scRate').value) || 0;
+        const pkg = packages.find(p => p.name === sel.value);
+        if(pkg) document.getElementById('buyPrice').value = Math.round(pkg.sc * rate);
+    }
+
+    async function addRecord() {
+        const date = document.getElementById('saleDate').value;
+        const buy = parseFloat(document.getElementById('buyPrice').value);
+        const sell = parseFloat(document.getElementById('sellPrice').value);
+        if(!date || !sell || isNaN(buy)) return alert("အချက်အလက်များကို မှန်ကန်စွာ ဖြည့်သွင်းပါ");
+
+        try {
+            await db.collection("sales").add({
+                userId: auth.currentUser.uid,
+                date: date,
+                pkg: sel.value,
+                buy: buy,
+                sell: sell,
+                profit: sell - buy,
+                timestamp: Date.now()
+            });
+            document.getElementById('sellPrice').value = "";
+            alert("စာရင်းသွင်းပြီးပါပြီ");
+        } catch (e) { alert("Error: " + e.message); }
+    }
+
+    let allSales = [];
+    function loadData(uid) {
+        // orderBy ဖယ်လိုက်ခြင်းဖြင့် Index Error ကို ဖြေရှင်းသည်
+        db.collection("sales").where("userId", "==", uid).onSnapshot(snap => {
+            allSales = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            // Javascript ဖြင့် ကိုယ်တိုင် ပြန်စီသည်
+            allSales.sort((a, b) => b.date.localeCompare(a.date));
+            render(allSales);
+        }, e => alert("Data Load Error: " + e.message));
+    }
+
+    function searchRecords() {
+        const q = document.getElementById('searchBar').value.toLowerCase();
+        const filtered = allSales.filter(s => s.date.includes(q));
+        render(filtered);
+    }
+
+    function render(data) {
+        let tProfit = 0, oProfit = 0, html = "";
+        const today = new Date().toISOString().split('T')[0];
+        
+        // ရာသက်ပန် အမြတ်တွက်ရန်
+        allSales.forEach(s => oProfit += s.profit);
+
+        data.forEach(s => {
+            tProfit += s.profit;
+            html += `<div class="list-item">📅 ${s.date} | 💎 ${s.pkg}<br>💰 အမြတ်: ${s.profit.toLocaleString()} ကျပ်</div>`;
+        });
+        
+        document.getElementById('totalProfit').innerText = tProfit.toLocaleString();
+        document.getElementById('overallProfit').innerText = oProfit.toLocaleString();
+        document.getElementById('tableContent').innerHTML = html;
+    }
+    document.getElementById('saleDate').valueAsDate = new Date();
+</script>
+</body>
+</html>
